@@ -47,13 +47,22 @@ def _make_tag(tag_id: int, name: str) -> MagicMock:
     return tag
 
 
-def _make_forum(forum_id: int, name: str, tags: list[MagicMock] | None = None) -> MagicMock:
+def _make_forum(
+    forum_id: int,
+    name: str,
+    tags: list[MagicMock] | None = None,
+    *,
+    threads: list[MagicMock] | None = None,
+    archived_threads: list[MagicMock] | None = None,
+) -> MagicMock:
     """Build a mock discord.ForumChannel."""
     forum = MagicMock(spec=discord.ForumChannel)
     forum.id = forum_id
     forum.name = name
     forum.mention = f"<#{forum_id}>"
     forum.available_tags = tags or []
+    forum.threads = threads or []
+    forum.archived_threads = _make_async_iter(archived_threads or [])
     forum.create_thread = AsyncMock()
     forum.webhooks = AsyncMock(return_value=[])
     forum.create_webhook = AsyncMock()
@@ -140,17 +149,22 @@ def _make_thread(
     return thread
 
 
-def _make_history(messages: list[MagicMock]) -> MagicMock:
-    """Create a thread.history mock returning an async iterator over messages."""
+def _make_async_iter(items: list[MagicMock]) -> MagicMock:
+    """Create a callable mock returning an async iterator over items."""
 
-    def _history(*_args: object, **_kwargs: object):
+    def _iter(*_args: object, **_kwargs: object):
         async def _generator():
-            for msg in messages:
-                yield msg
+            for item in items:
+                yield item
 
         return _generator()
 
-    return MagicMock(side_effect=_history)
+    return MagicMock(side_effect=_iter)
+
+
+def _make_history(messages: list[MagicMock]) -> MagicMock:
+    """Create a thread.history mock returning an async iterator over messages."""
+    return _make_async_iter(messages)
 
 
 def _make_bot(channels: dict[int, object] | None = None) -> ClipaiBot:
@@ -230,6 +244,7 @@ async def test_create_task_with_tag_and_attachment() -> None:
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     attachment.to_file.assert_awaited_once_with(spoiler=True)
     kwargs = todos_forum.create_thread.call_args.kwargs
+    assert kwargs["name"] == "[000001] " + ("A" * 91)
     assert len(kwargs["name"]) == 100
     assert kwargs["content"] == "Ajustar endpoint de login\n\nCriado por <@42>"
     assert kwargs["applied_tags"] == [backend_tag]
@@ -238,6 +253,8 @@ async def test_create_task_with_tag_and_attachment() -> None:
     assert kwargs["files"][0].spoiler is True
 
     followup_msg = interaction.followup.send.call_args.args[0]
+    assert "**[000001]**" in followup_msg
+    assert created_thread.mention in followup_msg
     assert created_thread.jump_url in followup_msg
     assert interaction.followup.send.call_args.kwargs["ephemeral"] is True
 
@@ -261,10 +278,12 @@ async def test_create_task_without_tag_or_attachment() -> None:
     )
 
     kwargs = todos_forum.create_thread.call_args.kwargs
-    assert kwargs["name"] == "Criar documentação"
+    assert kwargs["name"] == "[000001] Criar documentação"
     assert kwargs["applied_tags"] == []
     assert kwargs["files"] == []
     assert "Criado por <@77>" in kwargs["content"]
+    followup_msg = interaction.followup.send.call_args.args[0]
+    assert "**[000001]**" in followup_msg
 
 
 @pytest.mark.parametrize(
@@ -620,3 +639,126 @@ async def test_cog_setup_registers_tasks_cog() -> None:
     bot.add_cog.assert_awaited_once()
     registered = bot.add_cog.call_args.args[0]
     assert isinstance(registered, TasksCog)
+
+
+async def test_create_task_recovers_counter_from_forums_and_handles_concurrency() -> None:
+    """Concurrent /task calls must recover max ID across all 3 forums and avoid duplicates."""
+    todos_forum = _make_forum(
+        FORUM_TODOS_ID,
+        "todos",
+        threads=[_make_thread(10, FORUM_TODOS_ID, name="[000003] Task ativa")],
+    )
+    review_forum = _make_forum(
+        FORUM_REVIEW_ID,
+        "review",
+        archived_threads=[_make_thread(11, FORUM_REVIEW_ID, name="[000011] Task arquivada")],
+    )
+    done_forum = _make_forum(
+        FORUM_DONE_ID,
+        "done",
+        archived_threads=[
+            _make_thread(12, FORUM_DONE_ID, name="[000008] Concluída"),
+            _make_thread(13, FORUM_DONE_ID, name="Sem prefixo"),
+        ],
+    )
+
+    created_names: list[str] = []
+
+    async def _create_thread(**kwargs: object) -> SimpleNamespace:
+        await asyncio.sleep(0)
+        name = str(kwargs["name"])
+        created_names.append(name)
+        thread_id = 800 + len(created_names)
+        return SimpleNamespace(thread=_make_thread(thread_id, FORUM_TODOS_ID, name=name))
+
+    todos_forum.create_thread.side_effect = _create_thread
+
+    cog = TasksCog(
+        _make_bot(
+            {
+                FORUM_TODOS_ID: todos_forum,
+                FORUM_REVIEW_ID: review_forum,
+                FORUM_DONE_ID: done_forum,
+            }
+        )
+    )
+
+    await asyncio.gather(
+        cog.create_task.callback(
+            cog,
+            _make_interaction(_make_author(1, "Davi")),
+            titulo="Primeira concorrente",
+            descricao="Desc 1",
+        ),
+        cog.create_task.callback(
+            cog,
+            _make_interaction(_make_author(2, "Ana")),
+            titulo="Segunda concorrente",
+            descricao="Desc 2",
+        ),
+    )
+
+    assert created_names == [
+        "[000012] Primeira concorrente",
+        "[000013] Segunda concorrente",
+    ]
+
+
+async def test_create_task_does_not_advance_counter_when_create_thread_fails() -> None:
+    """A Discord API error during thread creation must not advance the sequential counter."""
+    todos_forum = _make_forum(FORUM_TODOS_ID, "todos")
+    response = MagicMock(status=500, reason="Internal Server Error")
+    created_thread = _make_thread(901, FORUM_TODOS_ID, name="[000001] Retry task")
+    todos_forum.create_thread.side_effect = [
+        discord.HTTPException(response, "Failed to create thread"),
+        SimpleNamespace(thread=created_thread),
+    ]
+
+    cog = TasksCog(_make_bot({FORUM_TODOS_ID: todos_forum}))
+
+    failed_interaction = _make_interaction()
+    await cog.create_task.callback(
+        cog,
+        failed_interaction,
+        titulo="Falha inicial",
+        descricao="Descrição",
+    )
+
+    error_msg = failed_interaction.followup.send.call_args.args[0].casefold()
+    assert "não foi possível criar a tarefa" in error_msg
+    assert failed_interaction.followup.send.call_args.kwargs["ephemeral"] is True
+    assert cog._task_id_generator.last_id == 0
+
+    retry_interaction = _make_interaction()
+    await cog.create_task.callback(
+        cog,
+        retry_interaction,
+        titulo="Retry task",
+        descricao="Descrição",
+    )
+
+    assert todos_forum.create_thread.call_args_list[1].kwargs["name"] == "[000001] Retry task"
+    assert cog._task_id_generator.last_id == 1
+
+
+async def test_migration_preserves_sequential_id_prefix_without_duplicating() -> None:
+    """Migrating a numbered thread must keep its [000042] prefix intact without duplication."""
+    review_forum = _make_forum(FORUM_REVIEW_ID, "review")
+    migrated_thread = _make_thread(555, FORUM_REVIEW_ID, name="[000042] Implementar OAuth")
+    review_forum.create_thread.return_value = SimpleNamespace(thread=migrated_thread)
+
+    cog = TasksCog(_make_bot({FORUM_REVIEW_ID: review_forum}))
+    source_thread = _make_thread(
+        333,
+        FORUM_TODOS_ID,
+        name="[000042] Implementar OAuth",
+        applied_tags=[_make_tag(2, "review")],
+    )
+    source_thread.history = _make_history(
+        [_make_message(333, "Detalhes da task\n\nCriado por <@10>", _make_author(10, "Davi"))]
+    )
+
+    await cog._migrate_thread(source_thread, FORUM_REVIEW_ID)
+
+    assert review_forum.create_thread.call_args.kwargs["name"] == "[000042] Implementar OAuth"
+    assert cog._task_id_generator.initialized is False
