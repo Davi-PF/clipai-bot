@@ -7,13 +7,14 @@ from pydantic import ValidationError
 
 from app.core import Settings, get_settings
 
-ENV_KEYS = (
+REQUIRED_ENV_KEYS = (
     "DISCORD_TOKEN",
-    "GUILD_ID",
     "FORUM_TODOS_ID",
     "FORUM_REVIEW_ID",
     "FORUM_DONE_ID",
 )
+
+ALL_ENV_KEYS = (*REQUIRED_ENV_KEYS, "GUILD_ID")
 
 VALID_ENV = {
     "DISCORD_TOKEN": "test-bot-token-value",
@@ -27,7 +28,7 @@ VALID_ENV = {
 @pytest.fixture(autouse=True)
 def clear_bot_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Clear all bot configuration environment variables before each test."""
-    for key in ENV_KEYS:
+    for key in ALL_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
 
 
@@ -67,7 +68,7 @@ def test_settings_loads_from_env_file(tmp_path: Path) -> None:
     assert settings.forum_done_id == 100000000000000004
 
 
-@pytest.mark.parametrize("missing_key", ENV_KEYS)
+@pytest.mark.parametrize("missing_key", REQUIRED_ENV_KEYS)
 def test_settings_missing_required_var_raises(
     monkeypatch: pytest.MonkeyPatch,
     missing_key: str,
@@ -78,6 +79,23 @@ def test_settings_missing_required_var_raises(
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("guild_value", [None, "", "   "])
+def test_settings_allows_optional_guild_id(
+    monkeypatch: pytest.MonkeyPatch,
+    guild_value: str | None,
+) -> None:
+    """Omitting or leaving GUILD_ID blank should set guild_id to None."""
+    _apply_env(monkeypatch)
+    if guild_value is None:
+        monkeypatch.delenv("GUILD_ID")
+    else:
+        monkeypatch.setenv("GUILD_ID", guild_value)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.guild_id is None
 
 
 @pytest.mark.parametrize("blank_token", ["", "   ", "\t\n"])

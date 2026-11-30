@@ -14,10 +14,22 @@ class Settings(BaseSettings):
     )
 
     discord_token: SecretStr = Field(..., description="Discord bot authentication token.")
-    guild_id: int = Field(..., gt=0, description="Target Discord guild (server) ID.")
+    guild_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="Optional target Discord guild (server) ID for instant command sync.",
+    )
     forum_todos_id: int = Field(..., gt=0, description="Channel ID of the #todos forum.")
     forum_review_id: int = Field(..., gt=0, description="Channel ID of the #review forum.")
     forum_done_id: int = Field(..., gt=0, description="Channel ID of the #done forum.")
+
+    @field_validator("guild_id", mode="before")
+    @classmethod
+    def normalize_empty_guild_id(cls, value: object) -> object:
+        """Convert blank GUILD_ID values into None for global sync fallback."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("discord_token")
     @classmethod
