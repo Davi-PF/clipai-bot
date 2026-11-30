@@ -31,7 +31,8 @@ clipai-bot/
 │   │   └── monitoring.py            # (Post-MVP) clipai-api /health & #logs alerts
 │   ├── core/
 │   │   ├── __init__.py              # (Sprint 0) Exports Settings & get_settings
-│   │   └── config.py                # (Sprint 0) Pydantic Settings validation
+│   │   ├── config.py                # (Sprint 0) Pydantic Settings validation
+│   │   └── task_id.py               # (Sprint 1+) Stateless sequential [000001] ID generator
 │   └── services/                    # (Sprint 1+) Business logic & helpers (migration, tags, webhooks)
 ├── docs/
 │   ├── PRD.md                       # (Sprint 0) Product requirements & Discord permissions (PT-BR)
@@ -53,6 +54,7 @@ clipai-bot/
 | Module / Cog | Phase | Responsibility |
 | :--- | :--- | :--- |
 | `app/core/config.py` | Sprint 0 | Validated settings via `pydantic-settings` (`SecretStr`, distinct forum IDs). |
+| `app/core/task_id.py` | Sprint 1+ | Stateless sequential `[000001]` task ID recovery, formatting, and `asyncio.Lock` reservation. |
 | `app/bot.py` | Sprint 1 | Custom `commands.Bot` subclass, logging setup, `setup_hook()` Cog discovery, guild command sync. |
 | `app/cogs/tasks.py` + `app/services/` | Sprint 1 | `/task` slash command with `#todos` tag autocomplete and `on_thread_update` forum migration. |
 | `app/cogs/tasks.py` (Views) | Post-MVP (v1.1+) | Persistent `discord.ui.View` buttons (`Review`, `Recheck`, `Done`) on forum posts. |
@@ -108,10 +110,27 @@ sequenceDiagram
 2. **In-Memory Attachment Re-Upload:** Read attachments via `await attachment.read()` into `io.BytesIO` and construct fresh `discord.File(fp, filename=attachment.filename, spoiler=attachment.is_spoiler())` instances. Never copy `cdn.discordapp.com` URLs as plain text because signed URLs expire.
 3. **Mention Suppression:** Webhook replays pass `allowed_mentions=discord.AllowedMentions.none()` so migrating historical comments never pings team members again.
 4. **Resilient Closure Order:** Post the PT-BR redirect message containing `new_thread.jump_url` **before** calling `await source_thread.edit(archived=True, locked=True)`.
+5. **Title Preservation:** `_create_migrated_thread()` copies `source_thread.name` via `truncate_title(source_thread.name)` verbatim without calling `TaskIdGenerator` or duplicating any existing `[000001]` prefix.
 
 ---
 
-## 4. In-Memory Anti-Loop & Concurrency Mechanism
+## 4. Stateless Sequential Task IDs (`[000001]`)
+
+Because `clipai-bot` runs without an external database and targets ephemeral container/worker hosts (such as Discloud and Railway), sequential task numbers are recovered directly from Discord forum channels via `app/core/task_id.py`:
+
+1. **Format & Discord Length Cap:**
+   - Task titles are formatted as `[{id:06d}] {titulo}` (e.g., `[000001] Corrigir player`), using a 9-character prefix for 6-digit IDs.
+   - `format_task_title()` caps the raw title to `100 - len(prefix)` (91 characters for 6-digit IDs) so the final thread name never exceeds Discord's 100-character limit.
+2. **Lazy Recovery Across All Kanban Forums:**
+   - On the first `/task` reservation (`_initialized == False`), `TaskIdGenerator` scans both active (`forum.threads`) and archived (`forum.archived_threads(limit=None)`) threads across `FORUM_TODOS_ID`, `FORUM_REVIEW_ID`, and `FORUM_DONE_ID`.
+   - Thread names are matched against `^\[(\d+)\]` (`extract_task_id()`). Legacy threads without a leading bracketed number are ignored; if none exist, the counter initializes at `0` so the first numbered task receives `[000001]`.
+3. **Concurrency & Failure Consistency (`asyncio.Lock` + `reserve_id`):**
+   - `TaskIdGenerator.reserve_id()` is an `async` context manager protected by `asyncio.Lock`, ensuring concurrent `/task` invocations serialize initialization and receive strictly unique sequential IDs.
+   - `_last_id` is committed **only after** `todos_forum.create_thread(...)` succeeds inside the `with` block; if Discord thread creation raises an exception, `_last_id` remains unchanged and no ID gap or inconsistent state occurs.
+
+---
+
+## 5. In-Memory Anti-Loop & Concurrency Mechanism
 
 Discord can emit multiple `on_thread_update` events in rapid succession (for example, when multiple tags are toggled quickly, or when the bot itself edits/archives the source thread during closure). To prevent duplicate migrations or feedback loops:
 
@@ -127,7 +146,7 @@ Discord can emit multiple `on_thread_update` events in rapid succession (for exa
 
 ---
 
-## 5. Environment Variables
+## 6. Environment Variables
 
 All runtime configuration is loaded and validated at startup by `app/core/config.py` using `pydantic-settings` (with `python-dotenv` / `.env` support for local development).
 
@@ -158,9 +177,9 @@ All runtime configuration is loaded and validated at startup by `app/core/config
 
 ---
 
-## 6. Worker Deployment Readiness (Railway / Container Platforms)
+## 7. Worker Deployment Readiness (Discloud / Railway / Container Platforms)
 
-`clipai-bot` is designed to run as a long-lived **background worker** (not an HTTP web server) on platforms like Railway:
+`clipai-bot` is designed to run as a long-lived **background worker** (not an HTTP web server) on ephemeral hosts and container platforms such as Discloud and Railway:
 
 - **Runtime:** Python `>= 3.12` (`.venv` locally; standard `pip install .` in container/Nixpacks builds).
 - **Start Command (Sprint 1+):** `python -m app.bot`

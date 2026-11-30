@@ -18,11 +18,14 @@ O MVP entrega o fluxo completo de criação de tarefas e movimentação Kanban a
 1. **Slash Command `/task`:**
    - Disponível no servidor configurado (`GUILD_ID`) para criação rápida de tarefas no fórum `#todos`.
    - **Parâmetros:**
-     - `titulo` *(obrigatório)*: Título do post/thread no fórum `#todos`.
+     - `titulo` *(obrigatório)*: Título do post/thread no fórum `#todos` (máx. 91 caracteres úteis para acomodar o prefixo `[000001] ` dentro do limite de 100 caracteres do Discord).
      - `descricao` *(obrigatório)*: Descrição detalhada da tarefa (corpo inicial do post).
      - `tag` *(obrigatório ou selecionável com autocomplete)*: Autocomplete dinâmico consultando as tags disponíveis configuradas no fórum `#todos`.
      - `anexo` *(opcional)*: Imagem/print ou arquivo enviado junto ao comando e anexado diretamente ao post inicial.
-   - **Resultado:** Cria a thread/post no fórum `#todos` com a tag selecionada, exibe a descrição (com atribuição de quem abriu a tarefa) e responde ao usuário em **PT-BR** (resposta efêmera ou com link direto para a nova thread).
+   - **Identificador Sequencial Automático (`[000001]`):**
+     - Toda tarefa criada pelo `/task` recebe um código sequencial formatado com 6 dígitos no padrão `[000001] Título da task` (respeitando o limite total de 100 caracteres do Discord).
+     - **Persistência stateless (sem banco de dados):** Na primeira criação após a inicialização do bot (compatível com hospedagens efêmeras como a Discloud), o bot varre threads **ativas** e **arquivadas** nos fóruns `#todos`, `#review` e `#done` buscando títulos que iniciam com `^\[(\d+)\]`, retomando a contagem a partir do maior número encontrado (ou `0` caso não existam tarefas numeradas).
+   - **Resultado:** Cria a thread/post no fórum `#todos` com o prefixo sequencial e a tag selecionada, exibe a descrição (com atribuição de quem abriu a tarefa) e responde ao usuário em **PT-BR** de forma efêmera exibindo o código da task (ex.: `Task **[000001]** criada em #todos: <#thread>` com link direto).
 
 2. **Migração Automática Estilo Kanban (`#todos` → `#review` → `#done`):**
    - Disparada pelo evento `on_thread_update` sempre que uma tag de transição (`review` ou `done`) for adicionada a uma thread elegível.
@@ -59,7 +62,7 @@ Funcionalidades previstas para sprints futuras após a estabilização do MVP (n
 
 ### 3.2 Preservação do Post Inicial
 
-- O título da thread original (`thread.name`) é preservado na nova thread (respeitando o limite do Discord de 100 caracteres).
+- O título da thread original (`thread.name`) é preservado literalmente na nova thread, incluindo seu prefixo sequencial `[000001]` quando presente, sem duplicar o identificador nem alocar um novo ID (respeitando o limite do Discord de 100 caracteres).
 - A mensagem inicial (starter message, `id == thread.id`) é obtida antes da criação do novo post.
 - Caso o post inicial não possua texto (ex.: apenas imagem/anexo), o bot utiliza um texto fallback claro em **PT-BR** (ou atribuição de autor) para garantir a criação válida do post no fórum de destino.
 - O cabeçalho/conteúdo do novo post preserva o conteúdo original e registra a autoria original da tarefa quando recriado pelo bot.
@@ -139,4 +142,4 @@ Após a criação da nova thread e a conclusão da migração de comentários:
 - **Qualidade de Código e CI:** Lint e formatação com `Ruff`, cobertura de testes automatizados com `pytest` + `pytest-asyncio` + `pytest-cov`, e análise contínua no **SonarCloud** (`coverage.xml`).
 - **Complexidade Cognitiva:** Funções curtas, desacopladas da API do Discord sempre que possível (serviços/helpers testáveis unitariamente) e com baixa complexidade cognitiva para aprovação no Quality Gate do SonarCloud.
 - **Confiabilidade e Segurança:** Segredos e tokens validados via `pydantic-settings` (`SecretStr`), nunca versionados no Git (`.env` ignorado).
-- **Portabilidade de Deploy:** Preparado para execução contínua como worker (ex.: Railway) sem dependência de estado local persistente em disco.
+- **Portabilidade de Deploy:** Preparado para execução contínua como worker em plataformas como Discloud e Railway sem dependência de banco de dados externo ou estado local persistente em disco (usando os próprios fóruns do Discord como fonte de verdade).
