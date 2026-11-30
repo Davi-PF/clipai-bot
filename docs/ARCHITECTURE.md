@@ -187,3 +187,28 @@ All runtime configuration is loaded and validated at startup by `app/core/config
 - **Configuration Injection:** Platform environment variables (Railway Variables) are read natively by `pydantic-settings` without needing a `.env` file in production (`SettingsConfigDict` ignores absent `.env`).
 - **Graceful Shutdown:** `discord.py`'s `bot.run()` / `async with bot:` handles `SIGINT` and `SIGTERM`, cleanly closing the WebSocket gateway and `aiohttp` client session when a worker restarts or redeploys.
 - **Health Visibility:** Structured logging to `stdout`/`stderr` ensures container log collectors capture startup, command sync, and migration errors cleanly.
+
+---
+
+## 8. Discloud Deployment
+
+`clipai-bot` includes root configuration files for deploying the bot to **Discloud**:
+
+- `discloud.config` defines the bot runtime settings (`TYPE=bot`, `MAIN=main.py`, `NAME=clipai-bot`, `RAM=100`, `AUTORESTART=true`, `VERSION=latest`).
+- `requirements.txt` lists only the production dependencies extracted from `pyproject.toml` (excluding development tools such as `ruff` and `pytest`).
+
+### Upload `.zip` Package Contents
+
+- **Include in the `.zip`:**
+  - `main.py`
+  - `app/`
+  - `discloud.config`
+  - `requirements.txt`
+  - Local `.env` (included **only** in the Discloud upload archive; never commit `.env` to Git)
+- **Exclude from the `.zip`:**
+  - `.venv/`
+  - `.git/`
+  - `tests/`
+  - `__pycache__/`
+
+> **Security note:** Both `.env` and `*.zip` are ignored in `.gitignore` so secrets and deployment archives are never committed to the repository.
