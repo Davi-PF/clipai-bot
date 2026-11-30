@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from app.core.task_id import TaskIdGenerator, format_task_code, format_task_title
 from app.services.forum_migration import (
     attachments_to_files,
     filter_tag_choices,
@@ -36,6 +37,13 @@ class TasksCog(commands.Cog):
         self.bot = bot
         self.settings = bot.settings
         self._moving_threads: set[int] = set()
+        self._task_id_generator = TaskIdGenerator(
+            (
+                self.settings.forum_todos_id,
+                self.settings.forum_review_id,
+                self.settings.forum_done_id,
+            )
+        )
 
     async def _resolve_forum_channel(self, channel_id: int) -> discord.ForumChannel | None:
         """Fetch a forum channel from cache or Discord API, returning None if invalid."""
@@ -80,9 +88,29 @@ class TasksCog(commands.Cog):
             return [], False
         return [file_obj], True
 
+    async def _create_numbered_task_thread(
+        self,
+        todos_forum: discord.ForumChannel,
+        clean_title: str,
+        content: str,
+        applied_tags: list[discord.ForumTag],
+        files: list[discord.File],
+    ) -> tuple[str, discord.Thread]:
+        """Reserve the next sequential ID and create the numbered thread in #todos."""
+        async with self._task_id_generator.reserve_id(self._resolve_forum_channel) as task_id:
+            task_code = format_task_code(task_id)
+            thread_name = format_task_title(task_id, clean_title)
+            created = await todos_forum.create_thread(
+                name=thread_name,
+                content=content,
+                applied_tags=applied_tags,
+                files=files,
+            )
+            return task_code, created.thread
+
     @app_commands.command(name="task", description="Cria uma nova tarefa no fórum #todos.")
     @app_commands.describe(
-        titulo="Título da tarefa (máx. 100 caracteres)",
+        titulo="Título da tarefa (máx. 91 caracteres)",
         descricao="Descrição detalhada da tarefa",
         tag="Tag da tarefa no fórum #todos (opcional)",
         anexo="Anexo ou print opcional da tarefa",
@@ -106,8 +134,8 @@ class TasksCog(commands.Cog):
             )
             return
 
-        post_title = truncate_title(titulo)
-        if not post_title:
+        clean_title = titulo.strip()
+        if not clean_title:
             await interaction.followup.send(
                 "❌ O título da tarefa não pode ficar vazio.",
                 ephemeral=True,
@@ -131,15 +159,25 @@ class TasksCog(commands.Cog):
             return
 
         content = format_task_post_content(descricao, interaction.user.mention)
-        created = await todos_forum.create_thread(
-            name=post_title,
-            content=content,
-            applied_tags=applied_tags,
-            files=files,
-        )
+        try:
+            task_code, created_thread = await self._create_numbered_task_thread(
+                todos_forum,
+                clean_title,
+                content,
+                applied_tags,
+                files,
+            )
+        except discord.HTTPException:
+            logger.exception("Failed to create task thread in #todos.")
+            await interaction.followup.send(
+                "❌ Não foi possível criar a tarefa no fórum `#todos`. Tente novamente.",
+                ephemeral=True,
+            )
+            return
+
         await interaction.followup.send(
-            f"✅ Task criada em {todos_forum.mention}: {created.thread.mention} "
-            f"({created.thread.jump_url})",
+            f"✅ Task **{task_code}** criada em {todos_forum.mention}: {created_thread.mention} "
+            f"({created_thread.jump_url})",
             ephemeral=True,
         )
 

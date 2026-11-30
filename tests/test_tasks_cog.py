@@ -47,13 +47,22 @@ def _make_tag(tag_id: int, name: str) -> MagicMock:
     return tag
 
 
-def _make_forum(forum_id: int, name: str, tags: list[MagicMock] | None = None) -> MagicMock:
+def _make_forum(
+    forum_id: int,
+    name: str,
+    tags: list[MagicMock] | None = None,
+    *,
+    threads: list[MagicMock] | None = None,
+    archived_threads: list[MagicMock] | None = None,
+) -> MagicMock:
     """Build a mock discord.ForumChannel."""
     forum = MagicMock(spec=discord.ForumChannel)
     forum.id = forum_id
     forum.name = name
     forum.mention = f"<#{forum_id}>"
     forum.available_tags = tags or []
+    forum.threads = threads or []
+    forum.archived_threads = _make_async_iter(archived_threads or [])
     forum.create_thread = AsyncMock()
     forum.webhooks = AsyncMock(return_value=[])
     forum.create_webhook = AsyncMock()
@@ -140,17 +149,22 @@ def _make_thread(
     return thread
 
 
-def _make_history(messages: list[MagicMock]) -> MagicMock:
-    """Create a thread.history mock returning an async iterator over messages."""
+def _make_async_iter(items: list[MagicMock]) -> MagicMock:
+    """Create a callable mock returning an async iterator over items."""
 
-    def _history(*_args: object, **_kwargs: object):
+    def _iter(*_args: object, **_kwargs: object):
         async def _generator():
-            for msg in messages:
-                yield msg
+            for item in items:
+                yield item
 
         return _generator()
 
-    return MagicMock(side_effect=_history)
+    return MagicMock(side_effect=_iter)
+
+
+def _make_history(messages: list[MagicMock]) -> MagicMock:
+    """Create a thread.history mock returning an async iterator over messages."""
+    return _make_async_iter(messages)
 
 
 def _make_bot(channels: dict[int, object] | None = None) -> ClipaiBot:
@@ -230,6 +244,7 @@ async def test_create_task_with_tag_and_attachment() -> None:
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     attachment.to_file.assert_awaited_once_with(spoiler=True)
     kwargs = todos_forum.create_thread.call_args.kwargs
+    assert kwargs["name"] == "[000001] " + ("A" * 91)
     assert len(kwargs["name"]) == 100
     assert kwargs["content"] == "Ajustar endpoint de login\n\nCriado por <@42>"
     assert kwargs["applied_tags"] == [backend_tag]
@@ -238,6 +253,8 @@ async def test_create_task_with_tag_and_attachment() -> None:
     assert kwargs["files"][0].spoiler is True
 
     followup_msg = interaction.followup.send.call_args.args[0]
+    assert "**[000001]**" in followup_msg
+    assert created_thread.mention in followup_msg
     assert created_thread.jump_url in followup_msg
     assert interaction.followup.send.call_args.kwargs["ephemeral"] is True
 
@@ -261,10 +278,12 @@ async def test_create_task_without_tag_or_attachment() -> None:
     )
 
     kwargs = todos_forum.create_thread.call_args.kwargs
-    assert kwargs["name"] == "Criar documentação"
+    assert kwargs["name"] == "[000001] Criar documentação"
     assert kwargs["applied_tags"] == []
     assert kwargs["files"] == []
     assert "Criado por <@77>" in kwargs["content"]
+    followup_msg = interaction.followup.send.call_args.args[0]
+    assert "**[000001]**" in followup_msg
 
 
 @pytest.mark.parametrize(
