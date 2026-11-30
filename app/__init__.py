@@ -1,0 +1,1 @@
+"""CLIPAÍ Discord bot package."""
