@@ -27,19 +27,26 @@ clipai-bot/
 │   ├── cogs/
 │   │   ├── __init__.py              # (Sprint 0) Cogs package marker
 │   │   ├── tasks.py                 # (Sprint 1+) /task command & on_thread_update Kanban migration
+│   │   ├── clips.py                 # Community clip commands (/clipe-aleatorio, /top, /recentes, /link)
 │   │   ├── pending.py               # (Post-MVP) /pendentes command
 │   │   └── monitoring.py            # (Post-MVP) clipai-api /health & #logs alerts
 │   ├── core/
 │   │   ├── __init__.py              # (Sprint 0) Exports Settings & get_settings
 │   │   ├── config.py                # (Sprint 0) Pydantic Settings validation
 │   │   └── task_id.py               # (Sprint 1+) Stateless sequential [000001] ID generator
-│   └── services/                    # (Sprint 1+) Business logic & helpers (migration, tags, webhooks)
+│   └── services/
+│       ├── __init__.py              # Services package marker
+│       ├── forum_migration.py       # (Sprint 1+) Forum tag mapping, attachments, webhook helpers
+│       ├── clipai_client.py         # Async httpx client for clipai-api endpoints
+│       └── clip_embeds.py           # CLIPAÍ (#2EB886) embed builders and formatters
 ├── docs/
 │   ├── PRD.md                       # (Sprint 0) Product requirements & Discord permissions (PT-BR)
 │   ├── ARCHITECTURE.md              # (Sprint 0) Technical architecture & deployment guide
 │   └── GIT_WORKFLOW.md              # (Sprint 0) Branching, Conventional Commits & merge policy
 ├── tests/
 │   ├── test_config.py               # (Sprint 0) Unit tests for configuration loading & validation
+│   ├── test_clipai_client.py        # Unit tests for async ClipaiApiClient
+│   ├── test_clips_cog.py            # Unit tests for ClipsCog commands and interactive Views
 │   └── ...                          # (Sprint 1+) Unit tests for services and Cogs
 ├── .env.example                     # (Sprint 0) Environment variable template
 ├── .gitignore                       # (Sprint 0) Python, venv, coverage & Sonar exclusions
@@ -56,7 +63,8 @@ clipai-bot/
 | `app/core/config.py` | Sprint 0 | Validated settings via `pydantic-settings` (`SecretStr`, distinct forum IDs). |
 | `app/core/task_id.py` | Sprint 1+ | Stateless sequential `[000001]` task ID recovery, formatting, and `asyncio.Lock` reservation. |
 | `app/bot.py` | Sprint 1 | Custom `commands.Bot` subclass, logging setup, `setup_hook()` Cog discovery, guild command sync. |
-| `app/cogs/tasks.py` + `app/services/` | Sprint 1 | `/task` slash command with `#todos` tag autocomplete and `on_thread_update` forum migration. |
+| `app/cogs/tasks.py` + `app/services/forum_migration.py` | Sprint 1 | `/task` slash command with `#todos` tag autocomplete and `on_thread_update` forum migration. |
+| `app/cogs/clips.py` + `app/services/clipai_client.py` + `app/services/clip_embeds.py` | Community Integration | `/clipe-aleatorio`, `/top`, `/recentes`, and `/link` commands connected to `clipai-api`. |
 | `app/cogs/tasks.py` (Views) | Post-MVP (v1.1+) | Persistent `discord.ui.View` buttons (`Review`, `Recheck`, `Done`) on forum posts. |
 | `app/cogs/pending.py` | Post-MVP (v1.1+) | `/pendentes` slash command aggregating open threads from `#todos` and `#review`. |
 | `app/cogs/monitoring.py` | Post-MVP (v1.1+) | Background `tasks.loop` polling `clipai-api` `/health` and posting status/GitHub CI alerts to `#logs`. |
@@ -146,7 +154,21 @@ Discord can emit multiple `on_thread_update` events in rapid succession (for exa
 
 ---
 
-## 6. Environment Variables
+## 6. Community Clips Integration (`app/cogs/clips.py`)
+
+Community clip discovery commands are isolated in `app/cogs/clips.py` so they remain completely decoupled from the internal Kanban workflow in `app/cogs/tasks.py`:
+
+- **Async HTTP Client (`app/services/clipai_client.py`):** Uses `httpx.AsyncClient` with a 10-second timeout (`DEFAULT_TIMEOUT_SECONDS = 10.0`) and translates timeouts, network errors, and 4xx/5xx responses into safe `ClipaiApiError` subclasses without leaking tokens or internal URLs.
+- **Commands & Interactive Views:**
+  - `/clipe-aleatorio [jogo]`: Calls `GET /api/v1/clips/random` and attaches `RandomClipView` (`🎲 Outro clipe`), passing `exclude_id` on button clicks to avoid repeating the current clip.
+  - `/top [jogo]`: Calls `GET /api/v1/clips?sort=popular&period=7d&limit=5` (with `page_size=5`) and formats a Top 5 medal-ranked embed.
+  - `/recentes`: Replies ephemerally (`ephemeral=True`). When `CLIPAI_BOT_API_KEY` is configured, it queries `GET /api/v1/bot/users/{discord_id}/recent-views` with header `X-Bot-Api-Key`. If the user's Discord account is unlinked (`404`), returns no items, or the key is absent, it falls back to a bounded in-memory per-user `deque(maxlen=10)` recording clips drawn via the bot.
+  - `/link`: Sends a CLIPAÍ-branded (`#2EB886`) embed for **CLIPAÍ Desktop** with `DesktopDownloadView` link buttons (`CLIPAI_DESKTOP_DOWNLOAD_URL` and `CLIPAI_WEB_URL`).
+- **Embed Builders (`app/services/clip_embeds.py`):** Pure formatting helpers keep `ClipsCog` thin and cognitive complexity low for SonarCloud.
+
+---
+
+## 7. Environment Variables
 
 All runtime configuration is loaded and validated at startup by `app/core/config.py` using `pydantic-settings` (with `python-dotenv` / `.env` support for local development).
 
@@ -159,6 +181,15 @@ All runtime configuration is loaded and validated at startup by `app/core/config
 | `FORUM_TODOS_ID` | `int` | `> 0`, distinct from other forums | Channel ID of the `#todos` forum. |
 | `FORUM_REVIEW_ID` | `int` | `> 0`, distinct from other forums | Channel ID of the `#review` forum. |
 | `FORUM_DONE_ID` | `int` | `> 0`, distinct from other forums | Channel ID of the `#done` forum. |
+
+### Community Clips & `clipai-api` Integration
+
+| Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `CLIPAI_API_URL` | `str` | `https://api.clipaitv.com.br` | Base URL of `clipai-api` (validated `http://` or `https://`, trailing slash stripped). |
+| `CLIPAI_WEB_URL` | `str` | `https://clipaitv.com.br` | Public CLIPAÍ Web URL used to build `/c/{slug}` links and buttons. |
+| `CLIPAI_DESKTOP_DOWNLOAD_URL` | `str` | `https://github.com/Davi-PF/clipai-desktop/releases/latest` | Download URL for CLIPAÍ Desktop used by `/link`. |
+| `CLIPAI_BOT_API_KEY` | `SecretStr` | `""` (empty) | Optional shared secret sent in the `X-Bot-Api-Key` header for `/api/v1/bot/users/{discord_id}/recent-views`. |
 
 ### Planned Optional Variables (Post-MVP — v1.1+)
 
@@ -177,7 +208,7 @@ All runtime configuration is loaded and validated at startup by `app/core/config
 
 ---
 
-## 7. Worker Deployment Readiness (Discloud / Railway / Container Platforms)
+## 8. Worker Deployment Readiness (Discloud / Railway / Container Platforms)
 
 `clipai-bot` is designed to run as a long-lived **background worker** (not an HTTP web server) on ephemeral hosts and container platforms such as Discloud and Railway:
 
@@ -190,7 +221,7 @@ All runtime configuration is loaded and validated at startup by `app/core/config
 
 ---
 
-## 8. Discloud Deployment
+## 9. Discloud Deployment
 
 `clipai-bot` includes root configuration files for deploying the bot to **Discloud**:
 

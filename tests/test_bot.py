@@ -44,6 +44,8 @@ async def test_setup_hook_loads_extensions_and_syncs_to_guild() -> None:
 
     for extension in DEFAULT_EXTENSIONS:
         bot.load_extension.assert_any_await(extension)
+    assert "app.cogs.tasks" in DEFAULT_EXTENSIONS
+    assert "app.cogs.clips" in DEFAULT_EXTENSIONS
     bot.tree.copy_global_to.assert_called_once()
     sync_kwargs = bot.tree.sync.call_args.kwargs
     assert sync_kwargs["guild"].id == 123456789
