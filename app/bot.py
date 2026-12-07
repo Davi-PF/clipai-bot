@@ -9,7 +9,10 @@ from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EXTENSIONS: tuple[str, ...] = ("app.cogs.tasks",)
+DEFAULT_EXTENSIONS: tuple[str, ...] = (
+    "app.cogs.tasks",
+    "app.cogs.clips",
+)
 
 
 def configure_logging(level: int = logging.INFO) -> None:
