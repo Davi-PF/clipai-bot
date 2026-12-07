@@ -14,7 +14,14 @@ REQUIRED_ENV_KEYS = (
     "FORUM_DONE_ID",
 )
 
-ALL_ENV_KEYS = (*REQUIRED_ENV_KEYS, "GUILD_ID")
+ALL_ENV_KEYS = (
+    *REQUIRED_ENV_KEYS,
+    "GUILD_ID",
+    "CLIPAI_API_URL",
+    "CLIPAI_WEB_URL",
+    "CLIPAI_DESKTOP_DOWNLOAD_URL",
+    "CLIPAI_BOT_API_KEY",
+)
 
 VALID_ENV = {
     "DISCORD_TOKEN": "test-bot-token-value",
@@ -158,3 +165,72 @@ def test_get_settings_returns_settings_instance(
 
     assert isinstance(settings, Settings)
     assert settings.guild_id == 100000000000000001
+
+
+def test_settings_clipai_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings should provide safe defaults for CLIPAÍ integration fields."""
+    _apply_env(monkeypatch)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.clipai_api_url == "https://api.clipaitv.com.br"
+    assert settings.clipai_web_url == "https://clipaitv.com.br"
+    assert (
+        settings.clipai_desktop_download_url
+        == "https://github.com/Davi-PF/clipai-desktop/releases/latest"
+    )
+    assert settings.clipai_bot_api_key.get_secret_value() == ""
+
+
+def test_settings_normalizes_clipai_urls_and_masks_bot_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Custom CLIPAÍ URLs should strip trailing slashes and mask the bot API key."""
+    _apply_env(
+        monkeypatch,
+        {
+            "CLIPAI_API_URL": "  http://localhost:8000/  ",
+            "CLIPAI_WEB_URL": "https://clipaitv.com.br/",
+            "CLIPAI_DESKTOP_DOWNLOAD_URL": "https://clipaitv.com.br/download/",
+            "CLIPAI_BOT_API_KEY": "  bot-secret-key-123  ",
+        },
+    )
+
+    settings = Settings(_env_file=None)
+
+    assert settings.clipai_api_url == "http://localhost:8000"
+    assert settings.clipai_web_url == "https://clipaitv.com.br"
+    assert settings.clipai_desktop_download_url == "https://clipaitv.com.br/download"
+    assert settings.clipai_bot_api_key.get_secret_value() == "bot-secret-key-123"
+    assert "bot-secret-key-123" not in repr(settings)
+
+
+def test_settings_accepts_none_bot_api_key() -> None:
+    """Passing None for clipai_bot_api_key should normalize to an empty SecretStr."""
+    settings = Settings(
+        _env_file=None,
+        discord_token="test-bot-token-value",
+        forum_todos_id=100000000000000002,
+        forum_review_id=100000000000000003,
+        forum_done_id=100000000000000004,
+        clipai_bot_api_key=None,  # type: ignore[arg-type]
+    )
+
+    assert settings.clipai_bot_api_key.get_secret_value() == ""
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["CLIPAI_API_URL", "CLIPAI_WEB_URL", "CLIPAI_DESKTOP_DOWNLOAD_URL"],
+)
+@pytest.mark.parametrize("invalid_url", ["", "   ", "ftp://clipaitv.com.br", "clipaitv.com.br"])
+def test_settings_rejects_invalid_clipai_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    invalid_url: str,
+) -> None:
+    """CLIPAÍ URL settings must be non-empty http:// or https:// URLs."""
+    _apply_env(monkeypatch, {field_name: invalid_url})
+
+    with pytest.raises(ValidationError, match="http:// or https://"):
+        Settings(_env_file=None)
